@@ -8,7 +8,7 @@ function createConsoleWithFlags(flags = {}) {
   return new Console({ commandsDir: "./commands", ...flags });
 }
 
-test("default title contains all segments", () => {
+test("default title contains core segments", () => {
   const c = createConsoleWithFlags();
   c.setVariable("title", "test-title");
   const title = c.getTitleLine();
@@ -16,9 +16,31 @@ test("default title contains all segments", () => {
   assert.match(title, /up:/);
   assert.match(title, /CPU:/);
   assert.match(title, /Mem:/);
-  assert.match(title, /state:/);
-  assert.match(title, /mouse:/);
+  assert.doesNotMatch(title, /state:/);
+  assert.doesNotMatch(title, /mouse:/);
   assert.match(title, /test-title/);
+});
+
+test("default title shows process and system CPU usage", () => {
+  const c = createConsoleWithFlags();
+  const title = c.getTitleLine();
+
+  assert.match(title, /CPU: \d+\.\d%\/\d+%/);
+});
+
+test("default title shows process, system, and total memory usage", () => {
+  const c = createConsoleWithFlags();
+  const title = c.getTitleLine();
+
+  assert.match(title, /Mem: \d+\.\d(?:MB|GiB|TiB)\/\d+\.\d(?:MB|GiB|TiB)\/\d+\.\d(?:MB|GiB|TiB)/);
+});
+
+test("memory usage formatting scales through GiB and TiB", () => {
+  const c = createConsoleWithFlags();
+
+  assert.equal(c.formatMemoryUsage(1024 ** 2), "1.0MB");
+  assert.equal(c.formatMemoryUsage(1024 ** 3), "1.0GiB");
+  assert.equal(c.formatMemoryUsage(1024 ** 4), "1.0TiB");
 });
 
 test("hideTitleName removes title name but keeps everything else", () => {
@@ -30,8 +52,8 @@ test("hideTitleName removes title name but keeps everything else", () => {
   assert.match(title, /up:/);
   assert.match(title, /CPU:/);
   assert.match(title, /Mem:/);
-  assert.match(title, /state:/);
-  assert.match(title, /mouse:/);
+  assert.doesNotMatch(title, /state:/);
+  assert.doesNotMatch(title, /mouse:/);
 });
 
 test("hideTitleUptime removes uptime segment", () => {
@@ -61,16 +83,30 @@ test("hideTitleMem removes Mem segment", () => {
   assert.match(title, /CPU:/);
 });
 
-test("hideTitleAfk removes state segment", () => {
-  const c = createConsoleWithFlags({ hideTitleAfk: true });
+test("state segment can be enabled explicitly", () => {
+  const c = createConsoleWithFlags({ hideTitleAfk: false });
+  const title = c.getTitleLine();
+
+  assert.match(title, /state:/);
+});
+
+test("hideTitleAfk removes explicitly enabled state segment", () => {
+  const c = createConsoleWithFlags({ hideTitleAfk: true, hideTitleMouse: false });
   const title = c.getTitleLine();
 
   assert.doesNotMatch(title, /state:/);
   assert.match(title, /mouse:/);
 });
 
-test("hideTitleMouse removes mouse segment", () => {
-  const c = createConsoleWithFlags({ hideTitleMouse: true });
+test("mouse segment can be enabled explicitly", () => {
+  const c = createConsoleWithFlags({ hideTitleMouse: false });
+  const title = c.getTitleLine();
+
+  assert.match(title, /mouse:/);
+});
+
+test("hideTitleMouse removes explicitly enabled mouse segment", () => {
+  const c = createConsoleWithFlags({ hideTitleAfk: false, hideTitleMouse: true });
   const title = c.getTitleLine();
 
   assert.doesNotMatch(title, /mouse:/);

@@ -5,6 +5,7 @@ const util = require("util");
 const EventEmitter = require("events");
 const childProcess = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const ANSI_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/g;
@@ -28,6 +29,22 @@ const TTY_DEBUG_FILE = TTY_DEBUG_ACTIVE
   : "";
 let TTY_DEBUG_FILE_INITIALIZED = false;
 let TTY_DEBUG_FILE_ERROR_REPORTED = false;
+
+function formatMemoryBytes(bytes) {
+  const value = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
+  const gib = 1024 ** 3;
+  const tib = 1024 ** 4;
+
+  if (value >= tib) {
+    return `${(value / tib).toFixed(1)}TiB`;
+  }
+
+  if (value >= gib) {
+    return `${(value / gib).toFixed(1)}GiB`;
+  }
+
+  return `${(value / 1024 / 1024).toFixed(1)}MB`;
+}
 
 function debugLog(scope, message, details) {
   if (!TTY_DEBUG_ACTIVE) {
@@ -363,8 +380,8 @@ class Console extends EventEmitter {
       hideTitleUptime: Boolean(options.hideTitleUptime),
       hideTitleCPU: Boolean(options.hideTitleCPU),
       hideTitleMem: Boolean(options.hideTitleMem),
-      hideTitleAfk: Boolean(options.hideTitleAfk),
-      hideTitleMouse: Boolean(options.hideTitleMouse)
+      hideTitleAfk: Boolean(options.hideTitleAfk ?? true),
+      hideTitleMouse: Boolean(options.hideTitleMouse ?? true)
     };
 
     this.state = {
@@ -419,7 +436,10 @@ class Console extends EventEmitter {
       addConsoleTitle: (fragment) => this.addConsoleTitle(fragment),
       getConsoleTitle: () => this.getTitleLine(),
       getCPUUsage: () => this.getCPUUsage(),
+      getSystemCPUUsage: () => this.getSystemCPUUsage(),
       getMemUsage: () => this.getMemUsage(),
+      getSystemMemUsage: () => this.getSystemMemUsage(),
+      getTotalMem: () => this.getTotalMem(),
       uptime: () => this.getUptime(),
       writeLog: (...args) => this.writeLog(util.format(...args)),
       commands: this.state.commands,
@@ -451,6 +471,8 @@ class Console extends EventEmitter {
     this.titleTimer = null;
     this.afkTimeoutHandle = null;
     this.configSaveTimer = null;
+    this._cpuSample = null;
+    this._systemCpuSample = null;
     this.configSaveQueued = false;
     this.configSaveDelayMs = options.configSaveDelayMs ?? CONFIG_SAVE_DEBOUNCE_MS;
     this.logPath = options.logPath ?? path.resolve(process.cwd(), "server.log");
@@ -1170,10 +1192,14 @@ class Console extends EventEmitter {
       this.state.titleFooter.push(() => `${this.state.delimiter}up: ${this.getUptime()}`);
     }
     if (!this.options.hideTitleCPU) {
-      this.state.titleFooter.push(() => `${this.state.delimiter}CPU: ${this.getCPUUsage()}%`);
+      this.state.titleFooter.push(
+        () => `${this.state.delimiter}CPU: ${this.getCPUUsage()}%/${this.getSystemCPUUsage()}%`
+      );
     }
     if (!this.options.hideTitleMem) {
-      this.state.titleFooter.push(() => `${this.state.delimiter}Mem: ${this.getMemUsage()}`);
+      this.state.titleFooter.push(
+        () => `${this.state.delimiter}Mem: ${this.getMemUsage()}/${this.getSystemMemUsage()}/${this.getTotalMem()}`
+      );
     }
     if (!this.options.hideTitleAfk) {
       this.state.titleFooter.push(
@@ -1475,15 +1501,84 @@ class Console extends EventEmitter {
   }
 
   getCPUUsage() {
-    const usage = process.cpuUsage();
-    const micros = usage.user + usage.system;
-    const pct = Math.min(99.9, (micros / 1000000) % 100);
-    return pct.toFixed(1);
+    const nowUsage = process.cpuUsage();
+    const nowTime = process.hrtime.bigint();
+
+    if (!this._cpuSample) {
+      this._cpuSample = { usage: nowUsage, time: nowTime };
+      return "0.0";
+    }
+
+    const prev = this._cpuSample;
+    this._cpuSample = { usage: nowUsage, time: nowTime };
+
+    // process.cpuUsage() is cumulative, so title CPU must be based on deltas
+    // between refreshes instead of total CPU time since process start.
+    const usageDeltaMicros =
+      (nowUsage.user - prev.usage.user) +
+      (nowUsage.system - prev.usage.system);
+    const elapsedMicros = Number(nowTime - prev.time) / 1000;
+
+    if (elapsedMicros <= 0) {
+      return "0.0";
+    }
+
+    const cores = os.cpus().length || 1;
+    const pct = (usageDeltaMicros / (elapsedMicros * cores)) * 100;
+    const clamped = Math.max(0, Math.min(100, pct));
+    return clamped.toFixed(1);
+  }
+
+  getSystemCPUUsage() {
+    const cpus = os.cpus();
+    const nowSample = cpus.reduce(
+      (sample, cpu) => {
+        const times = cpu.times;
+        const total = times.user + times.nice + times.sys + times.idle + times.irq;
+        sample.idle += times.idle;
+        sample.total += total;
+        return sample;
+      },
+      { idle: 0, total: 0 }
+    );
+
+    if (!this._systemCpuSample) {
+      this._systemCpuSample = nowSample;
+      return "0";
+    }
+
+    const prev = this._systemCpuSample;
+    this._systemCpuSample = nowSample;
+
+    // CPU times from os.cpus() are cumulative, so system usage also needs
+    // delta sampling to show current load rather than lifetime counters.
+    const idleDelta = nowSample.idle - prev.idle;
+    const totalDelta = nowSample.total - prev.total;
+
+    if (totalDelta <= 0) {
+      return "0";
+    }
+
+    const pct = ((totalDelta - idleDelta) / totalDelta) * 100;
+    const clamped = Math.max(0, Math.min(100, pct));
+    return String(Math.round(clamped));
   }
 
   getMemUsage() {
-    const rssMb = process.memoryUsage().rss / 1024 / 1024;
-    return `${rssMb.toFixed(1)}MB`;
+    return formatMemoryBytes(process.memoryUsage().rss);
+  }
+
+  getSystemMemUsage() {
+    const usedBytes = Math.max(0, os.totalmem() - os.freemem());
+    return formatMemoryBytes(usedBytes);
+  }
+
+  getTotalMem() {
+    return formatMemoryBytes(os.totalmem());
+  }
+
+  formatMemoryUsage(bytes) {
+    return formatMemoryBytes(bytes);
   }
 
   installConsoleLogWrapper() {

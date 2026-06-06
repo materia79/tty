@@ -16,15 +16,4 @@ console_history.json
 node_modules/
 package-lock.json
 server.log
-
-# files to ignore for ragemp server
-conf.json
-ragemp-server.exe
-ragemp-server_stdout.log
-BugTrap-x64.dll
 bin
-maps/
-client_packages/
-packages/
-plugins/
-mouse_debug.log
